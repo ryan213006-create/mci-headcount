@@ -204,7 +204,7 @@ function draw(img,prep,people){
   cv.width=prep.w;cv.height=prep.h;g.drawImage(img,0,0,prep.w,prep.h);
   const css=getComputedStyle(document.documentElement);
   const col={other:css.getPropertyValue('--stand').trim(),lie:css.getPropertyValue('--lie').trim()};
-  const lw=Math.max(2,Math.round(prep.w/320)), fs=Math.max(14,Math.round(prep.w/48));
+  const L=Math.max(prep.w,prep.h), lw=Math.max(3,Math.round(L/280)), fs=Math.max(24,Math.round(L/32));
   g.font=`700 ${fs}px sans-serif`;g.textBaseline='top';
   for(const p of people){
     g.lineWidth=lw;g.strokeStyle=col[p.pose];
