@@ -138,13 +138,16 @@ async function boot(){
 }
 
 const work=document.createElement('canvas');
+// 重複使用同一塊記憶體，避免每張畫面都配置新的（手機上來不及回收會被系統關掉）
+const bufs=new Map();
+function buf(n){ let b=bufs.get(n); if(!b){ if(bufs.size>3) bufs.clear(); b=new Float32Array(n); bufs.set(n,b); } return b; }
 function prepare(src,iw,ih,long){
   const s=Math.min(long/iw,long/ih,2.0)||1, w=Math.round(iw*s), h=Math.round(ih*s);
   const W=Math.ceil(w/32)*32, H=Math.ceil(h/32)*32;
   work.width=W;work.height=H;
   const g=work.getContext('2d',{willReadFrequently:true});
   g.fillStyle='rgb(114,114,114)';g.fillRect(0,0,W,H);g.drawImage(src,0,0,w,h);
-  const d=g.getImageData(0,0,W,H).data, n=W*H, t=new Float32Array(3*n);
+  const d=g.getImageData(0,0,W,H).data, n=W*H, t=buf(3*n);
   for(let i=0;i<n;i++){t[i]=d[4*i]/255;t[n+i]=d[4*i+1]/255;t[2*n+i]=d[4*i+2]/255;}
   return {tensor:new ort.Tensor('float32',t,[1,3,H,W]),w,h};
 }
@@ -181,12 +184,14 @@ async function step(src,iw,ih){
   const p=prepare(src,iw,ih,long);
   const r=await det.run({[det.inputNames[0]]:p.tensor});
   const people=decode(r[det.outputNames[0]],CONF,p);
+  for(const k in r){ try{ r[k].dispose(); }catch(e){} }
   const t1=performance.now();
   let lying=[];
   if(useLie){
     const lp=long===lieLong?p:prepare(src,iw,ih,lieLong);
     const r2=await lie.run({[lie.inputNames[0]]:lp.tensor});
     lying=decode(r2[lie.outputNames[0]],LIE_CONF,lp);
+    for(const k in r2){ try{ r2[k].dispose(); }catch(e){} }
   }
   const t2=performance.now();
   return {people,lying,msDet:t1-t0,msLie:t2-t1,useLie,long,kind:detKind};
@@ -222,17 +227,20 @@ function report(){
   return [head,...rows].join('\n');
 }
 
-let session={frames:[],first:0,last:null};
+let session={frames:[],first:0,last:null}, nFrames=0, tStart=0, stageBase='';
 async function loop(){
   const v=$('vid');
   while(running){
     if(v.readyState<2){ await new Promise(r=>setTimeout(r,100)); continue; }
+    const tf=performance.now();
     try{
       const res=await step(v,v.videoWidth,v.videoHeight);
       if(!session.first){ session.first=res.msDet+res.msLie; } else { session.frames.push({d:res.msDet,l:res.msLie}); }
       session.last=res; show(v,v.videoWidth,v.videoHeight,res);
     }catch(e){ window.__error=String(e&&e.stack||e); stop(); setStatus('辨識失敗：'+(e&&e.message||e)); break; }
-    await new Promise(r=>setTimeout(r,0));
+    nFrames++; if(nFrames%20===0) stage(`${stageBase}，已跑 ${nFrames} 張、${Math.round((performance.now()-tStart)/1000)} 秒`);
+    // 最快每秒約 3 張：數人數夠用，也讓手機有時間散熱與回收記憶體
+    await new Promise(r=>setTimeout(r,Math.max(30,330-(performance.now()-tf))));
   }
 }
 function stop(){
@@ -248,7 +256,7 @@ async function start(){
   }catch(e){ setStatus('無法開啟鏡頭：'+(e&&e.message||e)); return; }
   const v=$('vid'); v.srcObject=stream; await v.play();
   hist.n=[];hist.l=[];times.length=0; session={frames:[],first:0,last:null};
-  stage(`辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}）`);
+  stageBase=`辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}）`; stage(stageBase); nFrames=0; tStart=performance.now();
   running=true; $('startBtn').textContent='停止'; $('res').disabled=true; $('mdl').disabled=true; $('lieOn').disabled=true; setStatus(`辨識中。運算方式：${NAME[backend.det]}`);
   try{ if('wakeLock' in navigator) await navigator.wakeLock.request('screen'); }catch(e){}
   loop();
