@@ -26,7 +26,7 @@ button[disabled]{opacity:.5}
 #stage video{width:100%;display:block}
 #stage video[hidden]{display:none}
 #stage canvas{width:100%;display:block}
-#stage.cam canvas{position:absolute;left:0;top:0;height:100%}
+#stage.cam canvas{position:absolute;left:0;top:0;height:100%;pointer-events:none}
 #stat{font-variant-numeric:tabular-nums;color:var(--mute);margin:8px 0 0}
 #status{font-weight:700}
 textarea{width:100%;min-height:120px;background:#000;color:var(--ink);border:1px solid var(--line);border-radius:8px;font-size:.85rem;margin-top:10px}
@@ -87,6 +87,7 @@ input[type=checkbox]{width:22px;height:22px;vertical-align:middle}
 <section class="card">
   <div class="row" style="margin-top:0">
     <button type="button" id="copyBtn">複製測試結果</button>
+    <label class="btn" for="vpick">用影片測試</label><input type="file" id="vpick" accept="video/*" hidden>
     <label class="btn" for="pick">用照片測速</label><input type="file" id="pick" accept="image/*" hidden>
   </div>
   <textarea id="out" readonly hidden></textarea>
@@ -94,6 +95,7 @@ input[type=checkbox]{width:22px;height:22px;vertical-align:middle}
     <li>先用預設（小型、中）跑 20 秒左右，按「複製測試結果」貼給我。沒當掉再依序加碼：勾躺臥偵測 → 精細度改高 → 模型改中型，每加一項跑一次。</li>
     <li>如果頁面當掉（出現「無法開啟這個網頁」），重新開啟後狀態列會寫上次停在哪一步，把那行字告訴我。</li>
     <li>人數範圍的換算只在「中型模型＋高」驗證過，其他組合的數字僅供比較速度。</li>
+    <li>「用影片測試」：選電腦裡的影片檔，影片只在這台裝置上播放與辨識，不會上傳。可以暫停、拖時間軸；按「複製測試結果」會附上每秒的人數紀錄（只有數字）。</li>
     <li>鏡頭畫面照原速播放；數字和框是辨識完才更新，取最近幾張的中間值，所以鏡頭移動後要等一兩秒才會跟上。</li>
   </ul>
 </section>
@@ -249,19 +251,26 @@ function record(kind,res,frames,first){
 function report(){
   const head=`即時模式測試｜${new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,19)}｜運算：人數 ${backend.det}、躺臥 ${backend.lie||'無'}`+(window.__gpuError?`｜繪圖晶片錯誤：${window.__gpuError.slice(0,120)}`:'')+(lastCrash?`｜上次停在：${lastCrash}`:'')+(window.__detError?`｜人數模型錯誤：${window.__detError}`:'')+(window.__lieError?`｜躺臥模型錯誤：${window.__lieError}`:'')+`｜裝置：${navigator.userAgent}`;
   const rows=runs.map((r,i)=>`${i+1}\t${r.kind}\t${r.spd}\t${r.mdl==='s'?'小型':'中型'}\t精細度 ${r.long}\t躺臥 ${r.lie?'開':'關'}\t${r.frames} 張\t人數 ${r.det} 毫秒\t躺臥 ${r.lieMs} 毫秒\t每秒 ${(1000/(r.det+r.lieMs)).toFixed(2)} 張\t第一張 ${r.first} 毫秒`);
-  return [head,...rows].join('\n');
+  const mmss=t=>`${String(Math.floor(t/60)).padStart(2,'0')}:${String(t%60).padStart(2,'0')}`;
+  const tl=timeline.length?['','影片逐秒紀錄（影片時間、框到人數、躺臥數；只有數字）',...timeline.map(x=>`${mmss(x[0])}\t${x[1]}\t${x[2]<0?'-':x[2]}`)]:[];
+  return [head,...rows,...tl].join('\n');
 }
 
-let session={frames:[],first:0,last:null}, nFrames=0, tStart=0, stageBase='';
+let session={frames:[],first:0,last:null}, nFrames=0, tStart=0, stageBase='', srcKind='鏡頭', fileUrl=null, timeline=[], lastSec=-1, lastT=-1;
 async function loop(){
   const v=$('vid');
   while(running){
     if(v.readyState<2){ await new Promise(r=>setTimeout(r,100)); continue; }
+    // 影片暫停或播完、畫面沒變時不重複辨識
+    if(srcKind==='影片'&&(v.paused||v.ended)&&v.currentTime===lastT){ await new Promise(r=>setTimeout(r,200)); continue; }
+    lastT=v.currentTime;
     const tf=performance.now();
     try{
       const res=await step(v,v.videoWidth,v.videoHeight);
       if(!session.first){ session.first=res.msDet+res.msLie; } else { session.frames.push({d:res.msDet,l:res.msLie}); }
       session.last=res; show(v,v.videoWidth,v.videoHeight,res);
+      // 影片：每秒記一筆「影片時間、框到人數、躺臥數」，只記數字
+      if(srcKind==='影片'){ const sec=Math.floor(lastT); if(sec!==lastSec&&timeline.length<1800){ lastSec=sec; timeline.push([sec,res.people.length,res.useLie?res.lying.length:-1]); } }
     }catch(e){ window.__error=String(e&&e.stack||e); stop(); setStatus('辨識失敗：'+(e&&e.message||e)); break; }
     nFrames++; if(nFrames%5===0) stage(`${stageBase}，已跑 ${nFrames} 張、${Math.round((performance.now()-tStart)/1000)} 秒`);
     // 預設最快每秒約 3 張：數人數夠用，也讓手機有時間散熱與回收記憶體；可改全速
@@ -270,19 +279,29 @@ async function loop(){
 }
 function stop(){
   running=false; stage('ok'); if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
-  $('vid').hidden=true; $('stage').classList.remove('cam');
-  if(session.last) record('鏡頭',session.last,session.frames,session.first);
+  const v=$('vid'); try{ v.pause(); }catch(e){}
+  if(fileUrl){ v.removeAttribute('src'); v.load(); URL.revokeObjectURL(fileUrl); fileUrl=null; }
+  v.srcObject=null; v.controls=false; v.hidden=true; $('stage').classList.remove('cam');
+  if(session.last) record(srcKind,session.last,session.frames,session.first);
   $('startBtn').textContent='開始即時辨識'; $('res').disabled=false; $('mdl').disabled=false; $('lieOn').disabled=false; $('be').disabled=false;
 }
-async function start(){
-  if(running){ stop(); ready(); return; }
+async function start(file){
+  if(running){ stop(); ready(); if(!(file instanceof File)) return; }
   if(!det){ ready(); return; }
-  try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
-  }catch(e){ setStatus('無法開啟鏡頭：'+(e&&e.message||e)); return; }
-  const v=$('vid'); v.srcObject=stream; await v.play();
+  const v=$('vid');
+  if(file instanceof File){
+    // 影片檔只在這台裝置的瀏覽器裡播放與辨識，不會上傳
+    srcKind='影片'; timeline=[]; lastSec=-1; lastT=-1; fileUrl=URL.createObjectURL(file); v.srcObject=null; v.src=fileUrl; v.controls=true;
+    try{ await v.play(); }catch(e){ setStatus('這個影片檔無法播放：'+(e&&e.message||e)); URL.revokeObjectURL(fileUrl); fileUrl=null; return; }
+  }else{
+    srcKind='鏡頭';
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
+    }catch(e){ setStatus('無法開啟鏡頭：'+(e&&e.message||e)); return; }
+    v.srcObject=stream; await v.play();
+  }
   hist.n=[];hist.l=[];times.length=0; session={frames:[],first:0,last:null};
-  stageBase=`辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}、${+$('spd').value?'每秒 3 張':'全速'}、${backend.det==='webgpu'?'繪圖晶片':'處理器'}）`; stage(stageBase); nFrames=0; tStart=performance.now();
+  stageBase=`${srcKind}辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}、${+$('spd').value?'每秒 3 張':'全速'}、${backend.det==='webgpu'?'繪圖晶片':'處理器'}）`; stage(stageBase); nFrames=0; tStart=performance.now();
   running=true; $('startBtn').textContent='停止'; $('res').disabled=true; $('mdl').disabled=true; $('lieOn').disabled=true; $('be').disabled=true; setStatus(`辨識中。運算方式：${NAME[backend.det]}`);
   try{ if('wakeLock' in navigator) await navigator.wakeLock.request('screen'); }catch(e){}
   loop();
@@ -307,9 +326,10 @@ $('be').addEventListener('change',()=>{ try{ localStorage.setItem('mci-live-be',
 $('startBtn').addEventListener('click',start);
 $('mdl').addEventListener('change',()=>{ if(!running) queue(()=>loadDet($('mdl').value)); });
 $('lieOn').addEventListener('change',()=>{ if($('lieOn').checked&&!lie&&!running) queue(loadLie); });
+$('vpick').addEventListener('change',e=>{ const f=e.target.files[0]; e.target.value=''; if(f) start(f); });
 $('pick').addEventListener('change',e=>{ if(e.target.files[0]) bench(e.target.files[0]); e.target.value=''; });
 $('copyBtn').addEventListener('click',async()=>{
-  if(running&&session.last){ record('鏡頭',session.last,session.frames,session.first); session.frames=[]; }
+  if(running&&session.last){ record(srcKind,session.last,session.frames,session.first); session.frames=[]; }
   const txt=report(), ta=$('out'); ta.value=txt; ta.hidden=false;
   try{ await navigator.clipboard.writeText(txt); setStatus('已複製測試結果，貼到對話裡即可。'); }catch(e){ ta.focus(); ta.select(); setStatus('自動複製失敗，請長按下方文字框全選後複製。'); }
 });
