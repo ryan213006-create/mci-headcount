@@ -87,6 +87,20 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
 </section>
 
 <style>
+.log{border:1px solid var(--accent);border-radius:12px;padding:14px 16px;margin:16px 0;font-size:.95rem}
+.log h2{margin:0 0 6px;font-size:1.05rem}
+.log .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+.log button{font:inherit;font-weight:700;padding:12px 18px;border-radius:10px;border:2px solid var(--accent);background:transparent;color:var(--accent);cursor:pointer;min-height:48px}
+.log textarea{width:100%;min-height:120px;margin-top:10px;font:inherit;font-size:.85rem}
+</style>
+<section class="log">
+  <h2>測試紀錄</h2>
+  <p id="logInfo">目前沒有紀錄。</p>
+  <p style="margin:4px 0 0;font-size:.85rem">每按一次辨識會記一筆：時間、人數、躺臥數、耗時、來源。只記數字，不記照片，只存在這台裝置上。</p>
+  <div class="row"><button type="button" id="logCopy">複製紀錄</button><button type="button" id="logClear">清除紀錄</button></div>
+  <textarea id="logText" readonly hidden></textarea>
+</section>
+<style>
 .notes{background:var(--warn-bg);color:var(--warn-ink);border-radius:12px;padding:14px 16px;font-size:.92rem}
 .notes ul{margin:6px 0 0;padding-left:1.2em}.notes li{margin:2px 0}
 </style>
@@ -110,6 +124,23 @@ let ort=null, session=null;
 
 function setStatus(cls,text){const s=$('status');s.className='status '+cls;$('statusText').textContent=text;}
 
+// 測試紀錄：只記數字，存在這台裝置的瀏覽器裡；讀寫失敗就只留在記憶體
+const LOGKEY='mci-headcount-log'; let logMem=[]; let bootSec=null; const tBoot=performance.now();
+function logLoad(){ try{ const v=JSON.parse(localStorage.getItem(LOGKEY)||'[]'); if(Array.isArray(v)) logMem=v; }catch(e){} }
+function logSave(){ try{ localStorage.setItem(LOGKEY,JSON.stringify(logMem.slice(-500))); }catch(e){} }
+function logShow(){ $('logInfo').textContent=logMem.length?`已記錄 ${logMem.length} 筆，最近一筆：${logMem[logMem.length-1].t.slice(11,19)}，${logMem[logMem.length-1].n} 人。`:'目前沒有紀錄。'; }
+function logAdd(e){ logMem.push(e); logSave(); logShow(); }
+function logText(){
+  const head=`大傷人數估算 測試紀錄｜裝置：${navigator.userAgent}｜模型載入：${bootSec===null?'未知':bootSec+' 秒'}`;
+  const rows=logMem.map((e,i)=>`${i+1}\t${e.t}\t${e.src}\t${e.n} 人\t躺 ${e.lie}\t${e.sec} 秒\t${e.w}x${e.h}`);
+  return [head,'序\t時間\t來源\t人數\t躺臥\t耗時\t畫面大小',...rows].join('\n');
+}
+async function logCopy(){
+  const txt=logText(); const ta=$('logText'); ta.value=txt; ta.hidden=false;
+  try{ await navigator.clipboard.writeText(txt); $('logInfo').textContent=`已複製 ${logMem.length} 筆，貼到對話裡即可。`; }
+  catch(e){ ta.focus(); ta.select(); $('logInfo').textContent='自動複製失敗，請長按下方文字框全選後複製。'; }
+}
+
 async function boot(){
   try{
     ort=await import('./ort.mjs');
@@ -119,7 +150,7 @@ async function boot(){
     session=await ort.InferenceSession.create(new Uint8Array(model),{executionProviders:['wasm'],graphOptimizationLevel:'all'});
     setStatus('ready','已就緒，請按「開啟鏡頭」');
     $('snapBtn').removeAttribute('aria-disabled');$('pickBtn').removeAttribute('aria-disabled');
-    window.__ready=true;
+    bootSec=((performance.now()-tBoot)/1000).toFixed(1); window.__ready=true;
   }catch(e){
     setStatus('fail','辨識模型載入失敗：'+(e&&e.message||e)+'。請重新整理頁面再試一次。');
     window.__error=String(e&&e.stack||e);
@@ -216,6 +247,7 @@ async function runOn(source){
     $('say').textContent=line;draw(source,prep,people);speak(line);
     setStatus('ready','已就緒，可以再按一次');
     window.__last={n:people.length,c,sec};
+    logAdd({t:new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,19),src:(source instanceof HTMLCanvasElement)?'鏡頭':'照片',n:people.length,lie:c.lie,sec,w:prep.w,h:prep.h});
   }catch(e){ $('say').textContent='辨識失敗：'+(e&&e.message||e)+'。請再試一次。';setStatus('fail','辨識失敗');window.__error=String(e&&e.stack||e);}
   finally{busy=false;}
 }
@@ -250,6 +282,13 @@ function handleFile(file){
 }
 $('pick').addEventListener('change',e=>{handleFile(e.target.files[0]);e.target.value='';});
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('./sw.js').catch(()=>{}); }
+logLoad(); logShow();
+$('logCopy').addEventListener('click',logCopy);
+let clearArmed=false;
+$('logClear').addEventListener('click',()=>{
+  if(!clearArmed){ clearArmed=true; $('logClear').textContent='再按一次確定清除'; setTimeout(()=>{clearArmed=false;$('logClear').textContent='清除紀錄';},4000); return; }
+  logMem=[]; logSave(); logShow(); $('logText').hidden=true; clearArmed=false; $('logClear').textContent='清除紀錄';
+});
 boot();
 </script>
 </body>
