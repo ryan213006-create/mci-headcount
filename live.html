@@ -22,14 +22,17 @@ button,select,label.btn{font:inherit;font-weight:700;color:var(--ink);background
 button.go{background:#1f6fd1;border-color:#1f6fd1;font-size:1.15rem;width:100%}
 button[disabled]{opacity:.5}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
-canvas{width:100%;border-radius:10px;background:#000;display:block}
+#stage{position:relative;border-radius:10px;overflow:hidden;background:#000}
+#stage video{width:100%;display:block}
+#stage video[hidden]{display:none}
+#stage canvas{width:100%;display:block}
+#stage.cam canvas{position:absolute;left:0;top:0;height:100%}
 #stat{font-variant-numeric:tabular-nums;color:var(--mute);margin:8px 0 0}
 #status{font-weight:700}
 textarea{width:100%;min-height:120px;background:#000;color:var(--ink);border:1px solid var(--line);border-radius:8px;font-size:.85rem;margin-top:10px}
 .notes{color:var(--mute);font-size:.92rem}
 .notes li{margin:3px 0}
 input[type=checkbox]{width:22px;height:22px;vertical-align:middle}
-video{display:none}
 </style>
 </head>
 <body>
@@ -55,6 +58,12 @@ video{display:none}
         <option value="1280">高（已驗證的設定，最慢）</option>
       </select>
     </label>
+    <label>辨識速度
+      <select id="spd">
+        <option value="330">每秒約 3 張（省電、較穩）</option>
+        <option value="0">全速</option>
+      </select>
+    </label>
     <label><input type="checkbox" id="lieOn"> 躺臥偵測（另載 81 MB 模型）</label>
   </div>
 </section>
@@ -65,8 +74,8 @@ video{display:none}
     <div class="tile lie"><small>可能躺臥</small><b id="nLie">–</b><small>沒認出不代表沒有</small></div>
   </div>
   <p id="stat">尚未開始</p>
-  <canvas id="cv" width="640" height="360"></canvas>
-  <p class="notes" style="margin:6px 0 0">畫面上只框出可能躺臥的人（實線框），其他人不框。</p>
+  <div id="stage"><video id="vid" playsinline muted hidden></video><canvas id="cv" width="640" height="360"></canvas></div>
+  <p class="notes" style="margin:6px 0 0">藍色虛線框：辨識到的人。粉紅實線框加「躺」：可能躺臥的人。</p>
 </section>
 
 <section class="card">
@@ -79,10 +88,9 @@ video{display:none}
     <li>先用預設（小型、中）跑 20 秒左右，按「複製測試結果」貼給我。沒當掉再依序加碼：勾躺臥偵測 → 精細度改高 → 模型改中型，每加一項跑一次。</li>
     <li>如果頁面當掉（出現「無法開啟這個網頁」），重新開啟後狀態列會寫上次停在哪一步，把那行字告訴我。</li>
     <li>人數範圍的換算只在「中型模型＋高」驗證過，其他組合的數字僅供比較速度。</li>
-    <li>數字取最近幾張的中間值，所以鏡頭移動後要等一兩秒才會跟上。</li>
+    <li>鏡頭畫面照原速播放；數字和框是辨識完才更新，取最近幾張的中間值，所以鏡頭移動後要等一兩秒才會跟上。</li>
   </ul>
 </section>
-<video id="vid" playsinline muted></video>
 </main>
 <script type="module">
 const $=id=>document.getElementById(id);
@@ -207,9 +215,19 @@ function show(src,iw,ih,res){
   const per=(avg('d')+avg('l'))/1000;
   $('stat').textContent=`每張 ${per.toFixed(2)} 秒（人數 ${Math.round(avg('d'))} 毫秒`+(res.useLie?`＋躺臥 ${Math.round(avg('l'))} 毫秒`:'')+`），約每秒 ${(1/per).toFixed(1)} 張`;
   const cv=$('cv'), k=Math.min(960/iw,1); cv.width=Math.round(iw*k); cv.height=Math.round(ih*k);
-  const g=cv.getContext('2d'); g.drawImage(src,0,0,cv.width,cv.height);
+  const g=cv.getContext('2d'), cam=src===$('vid');
+  // 鏡頭：影片自己原速播放，這裡只在上面疊框；照片：把照片畫出來
+  $('stage').classList.toggle('cam',cam); $('vid').hidden=!cam;
+  if(cam) g.clearRect(0,0,cv.width,cv.height); else g.drawImage(src,0,0,cv.width,cv.height);
   const lw=Math.max(3,Math.round(cv.width/200)), fs=Math.max(20,Math.round(cv.width/26));
-  g.lineWidth=lw; g.strokeStyle='#e0559c'; g.font=`700 ${fs}px sans-serif`; g.textBaseline='top';
+  g.lineWidth=lw; g.font=`700 ${fs}px sans-serif`; g.textBaseline='top';
+  // 辨識到的人：藍色虛線框；和躺臥框重疊一半以上的就不重複畫
+  g.strokeStyle='#5aa9ff'; g.setLineDash([lw*3,lw*2]);
+  for(const b of res.people){
+    if(res.lying.some(l=>iou(l,b)>=0.5)) continue;
+    g.strokeRect(b.x1*cv.width,b.y1*cv.height,(b.x2-b.x1)*cv.width,(b.y2-b.y1)*cv.height);
+  }
+  g.setLineDash([]); g.strokeStyle='#e0559c';
   for(const b of res.lying){
     const x=b.x1*cv.width,y=b.y1*cv.height; g.strokeRect(x,y,(b.x2-b.x1)*cv.width,(b.y2-b.y1)*cv.height);
     g.fillStyle='#e0559c'; g.fillRect(x,y,fs*1.3,fs*1.3); g.fillStyle='#fff'; g.fillText('躺',x+fs*0.15,y+fs*0.12);
@@ -219,11 +237,11 @@ function show(src,iw,ih,res){
 function record(kind,res,frames,first){
   if(!frames.length) return;
   const a=k=>Math.round(frames.reduce((s,x)=>s+x[k],0)/frames.length);
-  runs.push({kind,mdl:res.kind,long:res.long,lie:res.useLie,frames:frames.length,det:a('d'),lieMs:a('l'),first:Math.round(first)});
+  runs.push({kind,spd:+$('spd').value?'每秒3張':'全速',mdl:res.kind,long:res.long,lie:res.useLie,frames:frames.length,det:a('d'),lieMs:a('l'),first:Math.round(first)});
 }
 function report(){
   const head=`即時模式測試｜${new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,19)}｜運算：人數 ${backend.det}、躺臥 ${backend.lie||'無'}`+(window.__gpuError?`｜繪圖晶片錯誤：${window.__gpuError.slice(0,120)}`:'')+(lastCrash?`｜上次停在：${lastCrash}`:'')+(window.__detError?`｜人數模型錯誤：${window.__detError}`:'')+(window.__lieError?`｜躺臥模型錯誤：${window.__lieError}`:'')+`｜裝置：${navigator.userAgent}`;
-  const rows=runs.map((r,i)=>`${i+1}\t${r.kind}\t${r.mdl==='s'?'小型':'中型'}\t精細度 ${r.long}\t躺臥 ${r.lie?'開':'關'}\t${r.frames} 張\t人數 ${r.det} 毫秒\t躺臥 ${r.lieMs} 毫秒\t每秒 ${(1000/(r.det+r.lieMs)).toFixed(2)} 張\t第一張 ${r.first} 毫秒`);
+  const rows=runs.map((r,i)=>`${i+1}\t${r.kind}\t${r.spd}\t${r.mdl==='s'?'小型':'中型'}\t精細度 ${r.long}\t躺臥 ${r.lie?'開':'關'}\t${r.frames} 張\t人數 ${r.det} 毫秒\t躺臥 ${r.lieMs} 毫秒\t每秒 ${(1000/(r.det+r.lieMs)).toFixed(2)} 張\t第一張 ${r.first} 毫秒`);
   return [head,...rows].join('\n');
 }
 
@@ -239,12 +257,13 @@ async function loop(){
       session.last=res; show(v,v.videoWidth,v.videoHeight,res);
     }catch(e){ window.__error=String(e&&e.stack||e); stop(); setStatus('辨識失敗：'+(e&&e.message||e)); break; }
     nFrames++; if(nFrames%20===0) stage(`${stageBase}，已跑 ${nFrames} 張、${Math.round((performance.now()-tStart)/1000)} 秒`);
-    // 最快每秒約 3 張：數人數夠用，也讓手機有時間散熱與回收記憶體
-    await new Promise(r=>setTimeout(r,Math.max(30,330-(performance.now()-tf))));
+    // 預設最快每秒約 3 張：數人數夠用，也讓手機有時間散熱與回收記憶體；可改全速
+    await new Promise(r=>setTimeout(r,Math.max(0,(+$('spd').value)-(performance.now()-tf))));
   }
 }
 function stop(){
   running=false; stage('ok'); if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+  $('vid').hidden=true; $('stage').classList.remove('cam');
   if(session.last) record('鏡頭',session.last,session.frames,session.first);
   $('startBtn').textContent='開始即時辨識'; $('res').disabled=false; $('mdl').disabled=false; $('lieOn').disabled=false;
 }
@@ -256,7 +275,7 @@ async function start(){
   }catch(e){ setStatus('無法開啟鏡頭：'+(e&&e.message||e)); return; }
   const v=$('vid'); v.srcObject=stream; await v.play();
   hist.n=[];hist.l=[];times.length=0; session={frames:[],first:0,last:null};
-  stageBase=`辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}）`; stage(stageBase); nFrames=0; tStart=performance.now();
+  stageBase=`辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}、${+$('spd').value?'每秒 3 張':'全速'}）`; stage(stageBase); nFrames=0; tStart=performance.now();
   running=true; $('startBtn').textContent='停止'; $('res').disabled=true; $('mdl').disabled=true; $('lieOn').disabled=true; setStatus(`辨識中。運算方式：${NAME[backend.det]}`);
   try{ if('wakeLock' in navigator) await navigator.wakeLock.request('screen'); }catch(e){}
   loop();
