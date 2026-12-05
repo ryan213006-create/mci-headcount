@@ -106,25 +106,34 @@ let lastCrash=''; try{ const v=localStorage.getItem(STAGE); if(v&&v!=='ok') last
 const get=u=>fetch(u).then(r=>{if(!r.ok)throw new Error(u+' '+r.status);return r.arrayBuffer()});
 const FILE={s:'./detect_s.onnx',m:'./detect.onnx'};
 let detKind='';
+// 一次只做一件載入工作，避免互相打架
+let chain=Promise.resolve();
+const queue=fn=>(chain=chain.then(fn,fn));
+function ready(){
+  $('startBtn').disabled=!det;
+  if(det) setStatus(`已就緒。運算方式：${NAME[backend.det]}`+(window.__lieError?'｜躺臥模型載入失敗（記憶體可能不夠）':'')+(lastCrash?`｜上次停在「${lastCrash}」`:''));
+  else setStatus('人數模型載入失敗：'+(window.__detError||'原因不明')+'。請關掉其他分頁後重新整理，或把人數模型改成小型。');
+  window.__ready=true;
+}
 async function loadDet(kind){
   $('startBtn').disabled=true; setStatus('載入人數模型中…'); stage('載入人數模型（'+(kind==='s'?'小型':'中型')+'）');
-  if(det){ try{ await det.release(); }catch(e){} det=null; }
-  [det,backend.det]=await makeSession(new Uint8Array(await get(FILE[kind]))); detKind=kind;
-  stage('ok'); $('startBtn').disabled=false; ready();
+  if(det){ const old=det; det=null; try{ await old.release(); }catch(e){} }
+  try{ [det,backend.det]=await makeSession(new Uint8Array(await get(FILE[kind]))); detKind=kind; window.__detError=null; }
+  catch(e){ det=null; window.__detError=String(e&&e.message||e).slice(0,160); }
+  stage('ok'); ready();
 }
 async function loadLie(){
   setStatus('載入躺臥模型中…'); stage('載入躺臥模型'); $('startBtn').disabled=true;
-  try{ [lie,backend.lie]=await makeSession(new Uint8Array(await get('./lie.onnx'))); }
-  catch(e){ lie=null; window.__lieError=String(e&&e.message||e); $('lieOn').checked=false; }
-  stage('ok'); $('startBtn').disabled=false; ready();
+  try{ [lie,backend.lie]=await makeSession(new Uint8Array(await get('./lie.onnx'))); window.__lieError=null; }
+  catch(e){ lie=null; window.__lieError=String(e&&e.message||e).slice(0,160); $('lieOn').checked=false; }
+  stage('ok'); ready();
 }
-function ready(){ setStatus(`已就緒。運算方式：${NAME[backend.det]}`+(lastCrash?`｜上次停在「${lastCrash}」`:'')); window.__ready=true; }
 async function boot(){
   try{
     ort=await import('./ort.webgpu.mjs');
     setStatus('下載辨識元件中…'); stage('下載辨識元件');
     ort.env.wasm.wasmBinary=await get('./ort-webgpu.wasm'); ort.env.wasm.numThreads=1; ort.env.wasm.proxy=false;
-    await loadDet($('mdl').value);
+    await queue(()=>loadDet($('mdl').value));
   }catch(e){ setStatus('載入失敗：'+(e&&e.message||e)+'。請重新整理再試。'); window.__error=String(e&&e.stack||e); }
 }
 
@@ -208,7 +217,7 @@ function record(kind,res,frames,first){
   runs.push({kind,mdl:res.kind,long:res.long,lie:res.useLie,frames:frames.length,det:a('d'),lieMs:a('l'),first:Math.round(first)});
 }
 function report(){
-  const head=`即時模式測試｜${new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,19)}｜運算：人數 ${backend.det}、躺臥 ${backend.lie||'無'}`+(window.__gpuError?`｜繪圖晶片錯誤：${window.__gpuError.slice(0,120)}`:'')+(lastCrash?`｜上次停在：${lastCrash}`:'')+`｜裝置：${navigator.userAgent}`;
+  const head=`即時模式測試｜${new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,19)}｜運算：人數 ${backend.det}、躺臥 ${backend.lie||'無'}`+(window.__gpuError?`｜繪圖晶片錯誤：${window.__gpuError.slice(0,120)}`:'')+(lastCrash?`｜上次停在：${lastCrash}`:'')+(window.__detError?`｜人數模型錯誤：${window.__detError}`:'')+(window.__lieError?`｜躺臥模型錯誤：${window.__lieError}`:'')+`｜裝置：${navigator.userAgent}`;
   const rows=runs.map((r,i)=>`${i+1}\t${r.kind}\t${r.mdl==='s'?'小型':'中型'}\t精細度 ${r.long}\t躺臥 ${r.lie?'開':'關'}\t${r.frames} 張\t人數 ${r.det} 毫秒\t躺臥 ${r.lieMs} 毫秒\t每秒 ${(1000/(r.det+r.lieMs)).toFixed(2)} 張\t第一張 ${r.first} 毫秒`);
   return [head,...rows].join('\n');
 }
@@ -222,7 +231,7 @@ async function loop(){
       const res=await step(v,v.videoWidth,v.videoHeight);
       if(!session.first){ session.first=res.msDet+res.msLie; } else { session.frames.push({d:res.msDet,l:res.msLie}); }
       session.last=res; show(v,v.videoWidth,v.videoHeight,res);
-    }catch(e){ setStatus('辨識失敗：'+(e&&e.message||e)); window.__error=String(e&&e.stack||e); running=false; break; }
+    }catch(e){ window.__error=String(e&&e.stack||e); stop(); setStatus('辨識失敗：'+(e&&e.message||e)); break; }
     await new Promise(r=>setTimeout(r,0));
   }
 }
@@ -232,7 +241,8 @@ function stop(){
   $('startBtn').textContent='開始即時辨識'; $('res').disabled=false; $('mdl').disabled=false; $('lieOn').disabled=false;
 }
 async function start(){
-  if(running){ stop(); return; }
+  if(running){ stop(); ready(); return; }
+  if(!det){ ready(); return; }
   try{
     stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
   }catch(e){ setStatus('無法開啟鏡頭：'+(e&&e.message||e)); return; }
@@ -259,8 +269,8 @@ async function bench(file){
   }catch(e){ setStatus('辨識失敗：'+(e&&e.message||e)); window.__error=String(e&&e.stack||e); }
 }
 $('startBtn').addEventListener('click',start);
-$('mdl').addEventListener('change',()=>{ if(!running) loadDet($('mdl').value).catch(e=>setStatus('載入失敗：'+(e&&e.message||e))); });
-$('lieOn').addEventListener('change',()=>{ if($('lieOn').checked&&!lie&&!running) loadLie(); });
+$('mdl').addEventListener('change',()=>{ if(!running) queue(()=>loadDet($('mdl').value)); });
+$('lieOn').addEventListener('change',()=>{ if($('lieOn').checked&&!lie&&!running) queue(loadLie); });
 $('pick').addEventListener('change',e=>{ if(e.target.files[0]) bench(e.target.files[0]); e.target.value=''; });
 $('copyBtn').addEventListener('click',async()=>{
   if(running&&session.last){ record('鏡頭',session.last,session.frames,session.first); session.frames=[]; }
