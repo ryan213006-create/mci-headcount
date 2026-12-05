@@ -58,6 +58,12 @@ input[type=checkbox]{width:22px;height:22px;vertical-align:middle}
         <option value="1280">高（已驗證的設定，最慢）</option>
       </select>
     </label>
+    <label>運算方式
+      <select id="be">
+        <option value="gpu">繪圖晶片（快）</option>
+        <option value="cpu">處理器（慢，但較不吃記憶體）</option>
+      </select>
+    </label>
     <label>辨識速度
       <select id="spd">
         <option value="330">每秒約 3 張（省電、較穩）</option>
@@ -101,7 +107,7 @@ function setStatus(t){$('status').textContent=t;}
 const NAME={webgpu:'繪圖晶片（WebGPU）',wasm:'處理器（單線）'};
 
 async function makeSession(buf){
-  if('gpu' in navigator){
+  if('gpu' in navigator&&$('be').value==='gpu'){
     try{ const s=await ort.InferenceSession.create(buf,{executionProviders:['webgpu'],graphOptimizationLevel:'all'}); return [s,'webgpu']; }
     catch(e){ window.__gpuError=String(e&&e.message||e); }
   }
@@ -152,7 +158,7 @@ function buf(n){ let b=bufs.get(n); if(!b){ if(bufs.size>3) bufs.clear(); b=new 
 function prepare(src,iw,ih,long){
   const s=Math.min(long/iw,long/ih,2.0)||1, w=Math.round(iw*s), h=Math.round(ih*s);
   const W=Math.ceil(w/32)*32, H=Math.ceil(h/32)*32;
-  work.width=W;work.height=H;
+  if(work.width!==W||work.height!==H){ work.width=W;work.height=H; }
   const g=work.getContext('2d',{willReadFrequently:true});
   g.fillStyle='rgb(114,114,114)';g.fillRect(0,0,W,H);g.drawImage(src,0,0,w,h);
   const d=g.getImageData(0,0,W,H).data, n=W*H, t=buf(3*n);
@@ -214,7 +220,8 @@ function show(src,iw,ih,res){
   const avg=k=>times.reduce((s,x)=>s+x[k],0)/times.length;
   const per=(avg('d')+avg('l'))/1000;
   $('stat').textContent=`每張 ${per.toFixed(2)} 秒（人數 ${Math.round(avg('d'))} 毫秒`+(res.useLie?`＋躺臥 ${Math.round(avg('l'))} 毫秒`:'')+`），約每秒 ${(1/per).toFixed(1)} 張`;
-  const cv=$('cv'), k=Math.min(960/iw,1); cv.width=Math.round(iw*k); cv.height=Math.round(ih*k);
+  const cv=$('cv'), k=Math.min(960/iw,1), cw=Math.round(iw*k), ch=Math.round(ih*k);
+  if(cv.width!==cw||cv.height!==ch){ cv.width=cw; cv.height=ch; }
   const g=cv.getContext('2d'), cam=src===$('vid');
   // 鏡頭：影片自己原速播放，這裡只在上面疊框；照片：把照片畫出來
   $('stage').classList.toggle('cam',cam); $('vid').hidden=!cam;
@@ -256,7 +263,7 @@ async function loop(){
       if(!session.first){ session.first=res.msDet+res.msLie; } else { session.frames.push({d:res.msDet,l:res.msLie}); }
       session.last=res; show(v,v.videoWidth,v.videoHeight,res);
     }catch(e){ window.__error=String(e&&e.stack||e); stop(); setStatus('辨識失敗：'+(e&&e.message||e)); break; }
-    nFrames++; if(nFrames%20===0) stage(`${stageBase}，已跑 ${nFrames} 張、${Math.round((performance.now()-tStart)/1000)} 秒`);
+    nFrames++; if(nFrames%5===0) stage(`${stageBase}，已跑 ${nFrames} 張、${Math.round((performance.now()-tStart)/1000)} 秒`);
     // 預設最快每秒約 3 張：數人數夠用，也讓手機有時間散熱與回收記憶體；可改全速
     await new Promise(r=>setTimeout(r,Math.max(0,(+$('spd').value)-(performance.now()-tf))));
   }
@@ -265,7 +272,7 @@ function stop(){
   running=false; stage('ok'); if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
   $('vid').hidden=true; $('stage').classList.remove('cam');
   if(session.last) record('鏡頭',session.last,session.frames,session.first);
-  $('startBtn').textContent='開始即時辨識'; $('res').disabled=false; $('mdl').disabled=false; $('lieOn').disabled=false;
+  $('startBtn').textContent='開始即時辨識'; $('res').disabled=false; $('mdl').disabled=false; $('lieOn').disabled=false; $('be').disabled=false;
 }
 async function start(){
   if(running){ stop(); ready(); return; }
@@ -275,8 +282,8 @@ async function start(){
   }catch(e){ setStatus('無法開啟鏡頭：'+(e&&e.message||e)); return; }
   const v=$('vid'); v.srcObject=stream; await v.play();
   hist.n=[];hist.l=[];times.length=0; session={frames:[],first:0,last:null};
-  stageBase=`辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}、${+$('spd').value?'每秒 3 張':'全速'}）`; stage(stageBase); nFrames=0; tStart=performance.now();
-  running=true; $('startBtn').textContent='停止'; $('res').disabled=true; $('mdl').disabled=true; $('lieOn').disabled=true; setStatus(`辨識中。運算方式：${NAME[backend.det]}`);
+  stageBase=`辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}、${+$('spd').value?'每秒 3 張':'全速'}、${backend.det==='webgpu'?'繪圖晶片':'處理器'}）`; stage(stageBase); nFrames=0; tStart=performance.now();
+  running=true; $('startBtn').textContent='停止'; $('res').disabled=true; $('mdl').disabled=true; $('lieOn').disabled=true; $('be').disabled=true; setStatus(`辨識中。運算方式：${NAME[backend.det]}`);
   try{ if('wakeLock' in navigator) await navigator.wakeLock.request('screen'); }catch(e){}
   loop();
 }
@@ -295,6 +302,8 @@ async function bench(file){
     window.__bench={n:res.people.length,lie:res.lying.length,report:report()};
   }catch(e){ setStatus('辨識失敗：'+(e&&e.message||e)); window.__error=String(e&&e.stack||e); }
 }
+try{ const b=localStorage.getItem('mci-live-be'); if(b) $('be').value=b; }catch(e){}
+$('be').addEventListener('change',()=>{ try{ localStorage.setItem('mci-live-be',$('be').value); }catch(e){} location.reload(); });
 $('startBtn').addEventListener('click',start);
 $('mdl').addEventListener('change',()=>{ if(!running) queue(()=>loadDet($('mdl').value)); });
 $('lieOn').addEventListener('change',()=>{ if($('lieOn').checked&&!lie&&!running) queue(loadLie); });
