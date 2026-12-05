@@ -116,7 +116,8 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
     <li>總數包含畫面裡的救護人員與旁觀者，這一版還不會分辨誰是傷患。</li>
     <li>只適用站在現場平視拍攝。空拍或從高處往下拍時，人數會少算，躺臥判斷也不準。</li>
     <li>車內、建物內受困的人看不到，不在計算內。</li>
-    <li>躺臥只是提示，不是計數。測試中，工具沒認出躺臥者的照片將近一半其實有人躺著；有標出躺臥的照片約四分之三確實有人躺著，但人數常常不準。躺臥不等於重傷。</li>
+    <li>躺臥只是提示，不是計數。測試中，工具沒認出躺臥者的照片約四成其實有人躺著；有標出躺臥的照片近八成確實有人躺著，但人數只有六成左右剛好正確。躺臥不等於重傷。</li>
+    <li>躺臥由第二個模型判斷，所以第一次開啟要多下載約 80 MB，每次辨識也會久一點。這個模型若在裝置上載入失敗，工具會改用較粗略的判斷（看外框是不是橫的），測試紀錄裡會標「簡易」。</li>
     <li>這是輔助估算，不是檢傷。檢傷分級仍由救護人員依 START 判定。</li>
   </ul>
 </section>
@@ -125,7 +126,9 @@ canvas{max-width:100%;height:auto;display:block;margin:0 auto}
 <script type="module">
 const $=id=>document.getElementById(id);
 const LONG=1280, CONF=0.25, IOU=0.6;
-let ort=null, session=null;
+// 躺臥偵測模型（YOLOE，固定提示詞 person lying on the ground）：照片縮到長邊 LIE_LONG，分數 LIE_CONF 以上才算
+const LIE_LONG=960, LIE_CONF=0.25;
+let ort=null, session=null, lieSession=null;
 
 function setStatus(cls,text){const s=$('status');s.className='status '+cls;$('statusText').textContent=text;}
 
@@ -137,7 +140,7 @@ function logShow(){ $('logInfo').textContent=logMem.length?`已記錄 ${logMem.l
 function logAdd(e){ logMem.push(e); logSave(); logShow(); }
 function logText(){
   const head=`大傷人數估算 測試紀錄｜裝置：${navigator.userAgent}｜模型載入：${bootSec===null?'未知':bootSec+' 秒'}`;
-  const rows=logMem.map((e,i)=>`${i+1}\t${e.t}\t${e.src}\t${e.n} 人\t躺 ${e.lie}\t${e.sec} 秒\t${e.w}x${e.h}`);
+  const rows=logMem.map((e,i)=>`${i+1}\t${e.t}\t${e.src}\t${e.n} 人\t躺 ${e.lie}${e.lm==='R'?'（簡易）':''}\t${e.sec} 秒\t${e.w}x${e.h}`);
   return [head,'序\t時間\t來源\t人數\t躺臥\t耗時\t畫面大小',...rows].join('\n');
 }
 async function logCopy(){
@@ -155,7 +158,17 @@ async function boot(){
     session=await ort.InferenceSession.create(new Uint8Array(model),{executionProviders:['wasm'],graphOptimizationLevel:'all'});
     setStatus('ready','已就緒，請按「開啟鏡頭」');
     $('snapBtn').removeAttribute('aria-disabled');$('pickBtn').removeAttribute('aria-disabled');
-    bootSec=((performance.now()-tBoot)/1000).toFixed(1); window.__ready=true;
+    bootSec=((performance.now()-tBoot)/1000).toFixed(1);
+    if(window.__noLie){ window.__ready=true; return; }
+    // 第二個模型：躺臥偵測。載入失敗（例如裝置記憶體不夠）就退回用外框形狀判斷，人數估算不受影響。
+    try{
+      setStatus('ready','已就緒，請按「開啟鏡頭」（躺臥偵測載入中）');
+      const lm=await fetch('./lie.onnx').then(r=>{if(!r.ok)throw new Error('lie model '+r.status);return r.arrayBuffer()});
+      lieSession=await ort.InferenceSession.create(new Uint8Array(lm),{executionProviders:['wasm'],graphOptimizationLevel:'all'});
+      bootSec=((performance.now()-tBoot)/1000).toFixed(1);
+    }catch(e2){ lieSession=null; window.__lieError=String(e2&&e2.message||e2); }
+    setStatus('ready','已就緒，請按「開啟鏡頭」'+(lieSession?'':'（躺臥偵測未載入，改用簡易判斷）'));
+    window.__ready=true;
   }catch(e){
     setStatus('fail','辨識模型載入失敗：'+(e&&e.message||e)+'。請重新整理頁面再試一次。');
     window.__error=String(e&&e.stack||e);
@@ -163,9 +176,9 @@ async function boot(){
 }
 
 // 把照片縮到長邊 1280，補邊到 32 的倍數
-function prepare(img){
+function prepare(img,long=LONG){
   const iw=img.naturalWidth||img.width, ih=img.naturalHeight||img.height;
-  const s=Math.min(LONG/iw,LONG/ih,2.0)||1;
+  const s=Math.min(long/iw,long/ih,2.0)||1;
   const w=Math.round(iw*s), h=Math.round(ih*s);
   const W=Math.ceil(w/32)*32, H=Math.ceil(h/32)*32;
   const c=document.createElement('canvas');c.width=W;c.height=H;
@@ -182,11 +195,11 @@ function iou(a,b){
   return i/((a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-i+1e-9);
 }
 
-function decode(out){
+function decode(out,conf=CONF){
   // 純偵測模型輸出：前 4 列是外框，第 5 列起是各類別分數；第 0 類是「人」
   const [,C,N]=out.dims, d=out.data, boxes=[];
   for(let i=0;i<N;i++){
-    const c=d[4*N+i]; if(c<CONF) continue;
+    const c=d[4*N+i]; if(c<conf) continue;
     const cx=d[i],cy=d[N+i],w=d[2*N+i],h=d[3*N+i];
     boxes.push({x1:cx-w/2,y1:cy-h/2,x2:cx+w/2,y2:cy+h/2,conf:c});
   }
@@ -196,22 +209,32 @@ function decode(out){
   return keep;
 }
 
-// 躺臥判斷：外框寬度大於高度 1.4 倍就算躺臥。
-// 2026-12-05 在 108 張台灣演練照片上測試：89 位躺臥者找到 39 位、多報 12 位。會漏很多，但報出來的大多是真的，所以畫面寫「至少」。
+// 躺臥判斷有兩種：
+// 1. 躺臥偵測模型（預設）：另一個模型直接找「躺在地上的人」，框出來的就是躺臥者。
+// 2. 簡易規則（模型沒載入時的備援）：人的外框寬度大於高度 1.4 倍就算躺臥。
+// 2026-12-05 用網頁工具實測 444 張台灣演練照片（239 張有人躺著）：簡易規則找到 93 張、標了 127 張其中 93 張正確；
+// 躺臥模型（長邊 960、分數 0.25）找到 135 張、標了 174 張其中 135 張正確。每次辨識時間約多六成。
 const LIE_ASPECT=1.4;
 function classify(people){
   for(const p of people){ p.pose=(p.x2-p.x1)/(p.y2-p.y1+1e-9)>LIE_ASPECT?'lie':'other'; }
 }
+async function findLying(img,prep){
+  const lp=prepare(img,LIE_LONG);
+  const res=await lieSession.run({[lieSession.inputNames[0]]:lp.tensor});
+  const k=prep.w/lp.w;
+  return decode(res[lieSession.outputNames[0]],LIE_CONF).filter(b=>b.x1<lp.w&&b.y1<lp.h)
+    .map(b=>({x1:Math.max(b.x1,0)*k,y1:Math.max(b.y1,0)*k,x2:Math.min(b.x2,lp.w)*k,y2:Math.min(b.y2,lp.h)*k,conf:b.conf,pose:'lie'}));
+}
 
 const LABEL={lie:'躺'};
-function draw(img,prep,people){
+function draw(img,prep,boxes){
   const cv=$('cv'), g=cv.getContext('2d');
   cv.width=prep.w;cv.height=prep.h;g.drawImage(img,0,0,prep.w,prep.h);
   const css=getComputedStyle(document.documentElement);
   const col={other:css.getPropertyValue('--stand').trim(),lie:css.getPropertyValue('--lie').trim()};
   const L=Math.max(prep.w,prep.h), lw=Math.max(3,Math.round(L/280)), fs=Math.max(24,Math.round(L/32));
   g.font=`700 ${fs}px sans-serif`;g.textBaseline='top';
-  for(const p of people){
+  for(const p of boxes){
     g.lineWidth=lw;g.strokeStyle=col[p.pose];
     if(p.pose==='lie'){g.setLineDash([])}else{g.setLineDash([lw*3,lw*2])}
     g.strokeRect(p.x1,p.y1,p.x2-p.x1,p.y2-p.y1);g.setLineDash([]);
@@ -233,10 +256,20 @@ async function analyze(img){
   const res=await session.run({[session.inputNames[0]]:prep.tensor});
   let people=decode(res[session.outputNames[0]]).filter(p=>p.x1<prep.w&&p.y1<prep.h);
   for(const p of people){p.x2=Math.min(p.x2,prep.w);p.y2=Math.min(p.y2,prep.h);p.x1=Math.max(p.x1,0);p.y1=Math.max(p.y1,0);}
-  classify(people);
-  const c={other:0,lie:0};people.forEach(p=>c[p.pose]++);
+  let boxes, lm, c;
+  if(lieSession){
+    // 躺臥者由躺臥模型框出；人數模型框到的同一個人（重疊一半以上）就不再畫虛線框，避免一人兩框。總人數仍只算人數模型的結果。
+    const lying=await findLying(img,prep); lm='E';
+    for(const p of people){ p.pose='other'; }
+    const rest=people.filter(p=>!lying.some(l=>iou(l,p)>=0.5));
+    boxes=rest.concat(lying);
+    c={other:rest.length,lie:lying.length};
+  }else{
+    classify(people); lm='R'; boxes=people;
+    c={other:0,lie:0};people.forEach(p=>c[p.pose]++);
+  }
   const sec=((performance.now()-t0)/1000).toFixed(1);
-  return {prep,people,c,sec};
+  return {prep,people,boxes,c,sec,lm};
 }
 
 // 把「工具框到幾人」換成「實際大概幾人」的範圍。
@@ -258,17 +291,17 @@ async function runOn(source){
   setStatus('ready','辨識中，請稍候');$('say').textContent='辨識中…';
   try{
     await new Promise(r=>setTimeout(r,30));
-    const {prep,people,c,sec}=await analyze(source);
+    const {prep,people,boxes,c,sec,lm}=await analyze(source);
     const est=people.length?estimate(people.length):{pre:'估計',big:'0',range:false,say:''};
     $('preTotal').textContent=est.pre;$('nTotal').textContent=est.big;$('nTotal').classList.toggle('range',est.range);
     $('nOther').textContent=people.length;$('nLie').textContent=c.lie?c.lie:'未認出';$('nLie').classList.toggle('txt',!c.lie);
     const lieSay=c.lie?`可能有 ${c.lie} 人躺臥`:'沒有認出躺臥的人，不代表沒有';
     $('meta').textContent=`耗時 ${sec} 秒`;
     const line=people.length?`${est.say}；${lieSay}。`:'這個畫面沒有偵測到人。請靠近一點，或換個角度再按一次。';
-    $('say').textContent=line;draw(source,prep,people);speak(line);
+    $('say').textContent=line;draw(source,prep,boxes);speak(line);
     setStatus('ready','已就緒，可以再按一次');
-    window.__last={n:people.length,c,sec,say:line};
-    logAdd({t:new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,19),src:(source instanceof HTMLCanvasElement)?'鏡頭':'照片',n:people.length,lie:c.lie,sec,w:prep.w,h:prep.h});
+    window.__last={n:people.length,c,sec,say:line,lm};
+    logAdd({t:new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,19),src:(source instanceof HTMLCanvasElement)?'鏡頭':'照片',n:people.length,lie:c.lie,lm,sec,w:prep.w,h:prep.h});
   }catch(e){ $('say').textContent='辨識失敗：'+(e&&e.message||e)+'。請再試一次。';setStatus('fail','辨識失敗');window.__error=String(e&&e.stack||e);}
   finally{busy=false;}
 }
