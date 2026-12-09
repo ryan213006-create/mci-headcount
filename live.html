@@ -179,7 +179,7 @@ async function loadLie(){
 }
 async function boot(){
   try{
-    ort=await import('./ort.webgpu.mjs');
+    try{ ort=await import(CDN.replace('/parts/','/')+'ort.webgpu.mjs'); }catch(e){ ort=await import('./ort.webgpu.mjs'); }
     setStatus('下載辨識元件中…'); stage('下載辨識元件');
     ort.env.wasm.wasmBinary=await get('./ort-webgpu.wasm','辨識元件'); ort.env.wasm.numThreads=1; ort.env.wasm.proxy=false;
     await queue(()=>loadDet($('mdl').value));
