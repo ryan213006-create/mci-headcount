@@ -1,0 +1,39 @@
+{
+ "ort-webgpu.wasm": {
+  "size": 28747738,
+  "parts": [
+   "ort-webgpu.wasm.part00",
+   "ort-webgpu.wasm.part01"
+  ]
+ },
+ "detect_s.onnx": {
+  "size": 38404025,
+  "parts": [
+   "detect_s.onnx.part00",
+   "detect_s.onnx.part01",
+   "detect_s.onnx.part02"
+  ]
+ },
+ "detect.onnx": {
+  "size": 80771197,
+  "parts": [
+   "detect.onnx.part00",
+   "detect.onnx.part01",
+   "detect.onnx.part02",
+   "detect.onnx.part03",
+   "detect.onnx.part04",
+   "detect.onnx.part05"
+  ]
+ },
+ "lie.onnx": {
+  "size": 80727240,
+  "parts": [
+   "lie.onnx.part00",
+   "lie.onnx.part01",
+   "lie.onnx.part02",
+   "lie.onnx.part03",
+   "lie.onnx.part04",
+   "lie.onnx.part05"
+  ]
+ }
+}
