@@ -66,8 +66,14 @@ input[type=checkbox]{width:22px;height:22px;vertical-align:middle}
     </label>
     <label>辨識速度
       <select id="spd">
-        <option value="330">每秒約 3 張（省電、較穩）</option>
-        <option value="0">全速</option>
+        <option value="0">全速（框跟得最緊）</option>
+        <option value="330">每秒約 3 張（省電，手機建議）</option>
+      </select>
+    </label>
+    <label>躺臥判斷頻率
+      <select id="lieEvery">
+        <option value="3">每 3 張判一次（框跟得較緊）</option>
+        <option value="1">每張都判</option>
       </select>
     </label>
     <label><input type="checkbox" id="lieOn"> 躺臥偵測（另載 81 MB 模型）</label>
@@ -227,6 +233,7 @@ function estimate(n){
 }
 const median=a=>{const s=[...a].sort((x,y)=>x-y);return s[Math.floor(s.length/2)];};
 
+let stepNo=0, lastLying=null;
 async function step(src,iw,ih){
   const long=+$('res').value, lieLong=Math.min(long,960), useLie=!!lie&&$('lieOn').checked;
   const t0=performance.now();
@@ -236,11 +243,15 @@ async function step(src,iw,ih){
   for(const k in r){ try{ r[k].dispose(); }catch(e){} }
   const t1=performance.now();
   let lying=[];
-  if(useLie){
+  // 躺臥不必每張都判：人數每張更新，躺臥每 LIE_EVERY 張判一次，中間沿用上一次的結果，框才跟得上畫面
+  const every=+$('lieEvery').value; stepNo++;
+  if(useLie&&lastLying&&stepNo%every!==0){ lying=lastLying; }
+  else if(useLie){
     const lp=long===lieLong?p:prepare(src,iw,ih,lieLong);
     const r2=await lie.run({[lie.inputNames[0]]:lp.tensor});
     lying=decode(r2[lie.outputNames[0]],LIE_CONF,lp);
     for(const k in r2){ try{ r2[k].dispose(); }catch(e){} }
+    lastLying=lying;
   }
   const t2=performance.now();
   return {people,lying,msDet:t1-t0,msLie:t2-t1,useLie,long,kind:detKind};
@@ -333,7 +344,7 @@ async function start(file){
     }catch(e){ setStatus('無法開啟鏡頭：'+(e&&e.message||e)); return; }
     v.srcObject=stream; await v.play();
   }
-  hist.n=[];hist.l=[];times.length=0; session={frames:[],first:0,last:null};
+  hist.n=[];hist.l=[];times.length=0; session={frames:[],first:0,last:null}; lastLying=null; stepNo=0;
   stageBase=`${srcKind}辨識中（${detKind==='s'?'小型':'中型'}、精細度 ${$('res').value}、躺臥${lie&&$('lieOn').checked?'開':'關'}、${+$('spd').value?'每秒 3 張':'全速'}、${backend.det==='webgpu'?'繪圖晶片':'處理器'}）`; stage(stageBase); nFrames=0; tStart=performance.now();
   running=true; $('startBtn').textContent='停止'; $('res').disabled=true; $('mdl').disabled=true; $('lieOn').disabled=true; $('be').disabled=true; setStatus(`辨識中。運算方式：${NAME[backend.det]}`);
   try{ if('wakeLock' in navigator) await navigator.wakeLock.request('screen'); }catch(e){}
@@ -342,7 +353,7 @@ async function start(file){
 async function bench(file){
   if(!det||running) return;
   const img=new Image(); img.src=URL.createObjectURL(file); await img.decode();
-  setStatus('用照片測速中…'); hist.n=[];hist.l=[];times.length=0;
+  setStatus('用照片測速中…'); hist.n=[];hist.l=[];times.length=0; lastLying=null; stepNo=0;
   const frames=[]; let first=0,res=null;
   try{
     for(let i=0;i<6;i++){
